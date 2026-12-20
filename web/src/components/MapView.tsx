@@ -46,12 +46,23 @@ const TAP_SLOP_PX = 10;
 // Emoji are drawn at this size in CSS pixels, at twice the resolution.
 const ICON_PX = 24;
 
-/** Draws an emoji's Twemoji image for the map, at twice its size for sharp edges. */
+/**
+ * Draws an emoji's Twemoji image for the map, at twice its size for sharp edges. The SVGs
+ * have only a viewBox, which some browsers draw at a default 300×150 that the square canvas
+ * squeezes, so the image gets its width and height before it's decoded.
+ */
 async function emojiImage(emoji: string): Promise<ImageData> {
-  const img = new Image();
-  img.src = emojiUrl(emoji);
-  await img.decode();
   const size = ICON_PX * 2;
+  const svg = await (await fetch(emojiUrl(emoji))).text();
+  const sized = svg.replace("<svg ", `<svg width="${size}" height="${size}" `);
+  const url = URL.createObjectURL(new Blob([sized], { type: "image/svg+xml" }));
+  const img = new Image();
+  img.src = url;
+  try {
+    await img.decode();
+  } finally {
+    URL.revokeObjectURL(url);
+  }
   const canvas = document.createElement("canvas");
   canvas.width = size;
   canvas.height = size;
