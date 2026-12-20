@@ -11,7 +11,11 @@ jobs:
   refresh:
     runs-on: docker
     steps:
+      # Full history, so git can tell the push to GitHub is a fast-forward when GitHub's main
+      # is more than one commit behind.
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-node@v7
         with:
