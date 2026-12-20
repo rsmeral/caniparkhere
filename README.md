@@ -82,10 +82,12 @@ the user agrees:
   no API key. The map's style is the app's own (`web/src/mapStyle.ts`). Map data
   © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors.
 
-From [VPH](https://vph.zpspraha.cz/parkingmap), the city's official parking map:
+From the API behind the city's parking payment app,
+[platba.parkujvpraze.cz](https://platba.parkujvpraze.cz):
 
-- Parking areas (`/api/v1/parking/area?category=PARKING`) – the shapes of the districts and
-  sub-areas that parking permits are issued for.
+- Parking areas (`/api/v1/StreetParking/sections/geoJson?sectionCategoryID=…`, for blue
+  and purple sections) – for each zone section, the districts and sub-areas whose parking
+  permits cover it.
 
 ## How it works
 
@@ -122,7 +124,7 @@ GOLEMIO_API_KEY=...
 What `npm run build` does:
 
 1. Downloads each source: the LKOD and RÚIAN layers as GeoJSON, TSK's zones and tariffs
-   from Golemio, and the parking areas from VPH.
+   from Golemio, and the parking areas from the payment app.
 2. Rounds and simplifies the shapes, and keeps only the fields the app uses.
 3. Stores repeated values (tariffs, cleaning dates, street names) once, in a shared table,
    and points to them from each shape.
@@ -158,16 +160,14 @@ The datasets:
     matched by zone code. It's `null` for a section Golemio doesn't have, and the build logs
     how many those are.
   - Blue and purple zones also get the parking areas whose permits cover them (`areasId`,
-    pointing into `areaSets`, e.g. `["5", "5.1", "5.3"]`): every VPH area whose shape holds
-    the section's centre. Neighbouring areas overlap along their border streets, so a
-    section there gets both. A section outside every district's shape gets the district its
-    code names, and the build logs it.
-  - If VPH can't be reached, each section keeps the areas it has in the published
-    `zps.json`, and a section that isn't there gets the district its code names. The build
-    logs both.
-  - The build fails if VPH's answer looks different from what it expects, or more than a
-    few blue and purple sections end up with no area. The nightly refresh then fails
-    without committing anything, so the app keeps the last good data.
+    pointing into `areaSets`, e.g. `["5", "5.1", "5.3"]`), matched by zone code with the
+    payment app's sections. A section on the border between areas gets each of them.
+  - A section the payment app doesn't have, or every section while it can't be reached,
+    keeps the areas it has in the published `zps.json`. A section that isn't there either
+    gets the district its code names. The build logs both.
+  - The build fails if the payment app's answer looks different from what it expects, or
+    more than a few blue and purple sections end up with no area. The nightly refresh then
+    fails without committing anything, so the app keeps the last good data.
 - **`letni`** – summer street cleaning. One shape per street section, with its list of
   cleaning days. The source only covers the current year, so this needs a refresh at least
   once a year.
