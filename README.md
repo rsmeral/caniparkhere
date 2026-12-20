@@ -184,8 +184,7 @@ with the Golemio key from the repo's `GOLEMIO_API_KEY` secret:
 3. If it changed, commits the new data and pushes it to both Forgejo and GitHub. If not, it
    does nothing.
 
-Forgejo emails the run's owner when a run fails and when the next one succeeds again
-(`enable-email-notifications`), as long as Forgejo has a mailer set up.
+When the refresh fails, Forgejo emails the repo owner (`enable-email-notifications`).
 
 ## Web app
 
