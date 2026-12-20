@@ -118,6 +118,34 @@ export function areasOfSection(
   return names.sort(compareAreas);
 }
 
+/** The parts of a published zps.json that say which parking areas each section is in. */
+export interface PublishedZones {
+  areaSets: string[][];
+  features: { properties: { code: string; areasId?: number | null } }[];
+}
+
+/**
+ * The areas a zone section belongs to, as the published zones have them, for a build while
+ * VPH is down. A section the published zones don't have counts in the district its code
+ * names; `onFallback` hears about each one.
+ *
+ * @example areasFromPublished("P5-1117", published) -> ["5", "5.1", "5.3"]
+ * @example areasFromPublished("P6-9999", published) -> ["6"], a section new since then
+ */
+export function areasFromPublished(
+  code: string,
+  published: PublishedZones,
+  onFallback: (code: string) => void = () => {},
+): string[] {
+  const feature = published.features.find((f) => f.properties.code === code);
+  const areasId = feature?.properties.areasId;
+  if (areasId != null) return published.areaSets[areasId];
+  const district = SECTION_DISTRICT.exec(code)?.[1];
+  if (!district) return [];
+  onFallback(code);
+  return [district];
+}
+
 export async function fetchParkingAreas(): Promise<ParkingArea[]> {
   const res = await fetch(AREAS_URL, {
     headers: { Authorization: `Basic ${Buffer.from(PUBLIC_MAP_CREDENTIALS).toString("base64")}` },

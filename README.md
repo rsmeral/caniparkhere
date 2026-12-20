@@ -162,9 +162,12 @@ The datasets:
     the section's centre. Neighbouring areas overlap along their border streets, so a
     section there gets both. A section outside every district's shape gets the district its
     code names, and the build logs it.
-  - The build fails if VPH can't be reached, its answer looks different from what it
-    expects, or more than a few blue and purple sections end up with no area. The nightly
-    refresh then fails without committing anything, so the app keeps the last good data.
+  - If VPH can't be reached, each section keeps the areas it has in the published
+    `zps.json`, and a section that isn't there gets the district its code names. The build
+    logs both.
+  - The build fails if VPH's answer looks different from what it expects, or more than a
+    few blue and purple sections end up with no area. The nightly refresh then fails
+    without committing anything, so the app keeps the last good data.
 - **`letni`** – summer street cleaning. One shape per street section, with its list of
   cleaning days. The source only covers the current year, so this needs a refresh at least
   once a year.
@@ -180,6 +183,9 @@ with the Golemio key from the repo's `GOLEMIO_API_KEY` secret:
 2. Compares the new `manifest.json` version with the old one.
 3. If it changed, commits the new data and pushes it to both Forgejo and GitHub. If not, it
    does nothing.
+
+Forgejo emails the run's owner when a run fails and when the next one succeeds again
+(`enable-email-notifications`), as long as Forgejo has a mailer set up.
 
 ## Web app
 
