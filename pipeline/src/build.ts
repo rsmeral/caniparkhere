@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Feature, FeatureCollection, Geometry, MultiLineString, MultiPolygon } from "geojson";
 
@@ -25,7 +25,13 @@ import {
 import { parseLetniDates } from "./lib/letniDates";
 import { SOURCES } from "./sources";
 import { parseTariffText, type TariffRule } from "./lib/tariff";
-import { areasOfSection, fetchParkingAreas, type ParkingArea } from "./lib/vph";
+import {
+  areasFromPublished,
+  areasOfSection,
+  fetchParkingAreas,
+  type ParkingArea,
+  type PublishedZones,
+} from "./lib/vph";
 
 const OUT_DIR = path.resolve(import.meta.dirname, "../../web/public/data");
 // Local runs read the Golemio key from the repo's .env; CI sets it in the environment.
@@ -69,13 +75,23 @@ interface ZoneTariff {
 }
 
 /**
+ * The parking areas a section belongs to, given its code and shape. `onFallback` hears about
+ * each section placed only by the district in its code.
+ */
+type AreasOf = (
+  code: string,
+  geometry: MultiPolygon,
+  onFallback: (code: string) => void,
+) => string[];
+
+/**
  * Builds the zones, taking each section's tariff from TSK's data in Golemio and falling
  * back to the LKOD tariftext for a section Golemio doesn't have.
  */
 function buildZps(
   fc: FeatureCollection,
   tsk: { parkings: GolemioParking[]; tariffs: GolemioTariff[] },
-  parkingAreas: ParkingArea[],
+  areasOf: AreasOf,
 ) {
   const maxStayByCode = maxStayMinutesByCode(tsk.parkings, tsk.tariffs);
   const golemioTariffByCode = tariffIdByCode(tsk.parkings);
@@ -113,10 +129,10 @@ function buildZps(
   const sectionAreas = fc.features.map((f) => {
     const { code, category } = f.properties as any;
     if (!PERMIT_CATEGORIES.has(category)) return null;
-    return areasOfSection(code, f.geometry as MultiPolygon, parkingAreas, (c) => fallbacks.push(c));
+    return areasOf(code, f.geometry as MultiPolygon, (c) => fallbacks.push(c));
   });
   if (fallbacks.length > 0) {
-    console.warn(`  zps: outside every VPH district, so in their code's: ${fallbacks.join(", ")}`);
+    console.warn(`  zps: placed by the district in their code: ${fallbacks.join(", ")}`);
   }
   const withoutArea = fc.features.filter((_, i) => sectionAreas[i]?.length === 0);
   if (withoutArea.length > MAX_SECTIONS_WITHOUT_AREA) {
@@ -213,21 +229,44 @@ async function writeJSON(name: string, data: unknown): Promise<{ name: string; b
   return { name, bytes: Buffer.byteLength(json) };
 }
 
-async function withRetries<T>(task: () => Promise<T>, attempts = 3): Promise<T> {
+/** Runs a fetch up to `attempts` times. Its errors carry the source's name. */
+async function withRetries<T>(source: string, task: () => Promise<T>, attempts = 3): Promise<T> {
   let lastErr: unknown;
   for (let i = 1; i <= attempts; i++) {
     try {
       return await task();
     } catch (err) {
       lastErr = err;
-      console.warn(`  attempt ${i}/${attempts} failed: ${(err as Error).message}`);
+      console.warn(`  ${source}: attempt ${i}/${attempts} failed: ${(err as Error).message}`);
     }
   }
-  throw lastErr;
+  throw new Error(`${source}: ${(lastErr as Error).message}`, { cause: lastErr });
 }
 
-function fetchAndBuild<T>(url: string, build: (fc: FeatureCollection) => T): Promise<T> {
-  return withRetries(async () => build(await fetchGeoJSON(url)));
+function fetchAndBuild<T>(
+  source: string,
+  url: string,
+  build: (fc: FeatureCollection) => T,
+): Promise<T> {
+  return withRetries(source, async () => build(await fetchGeoJSON(url)));
+}
+
+/**
+ * How to find each section's parking areas: from VPH's area shapes, or while VPH is down,
+ * from the zones published last time.
+ */
+async function sectionAreas(): Promise<AreasOf> {
+  try {
+    const areas: ParkingArea[] = await withRetries("VPH areas", fetchParkingAreas);
+    return (code, geometry, onFallback) => areasOfSection(code, geometry, areas, onFallback);
+  } catch (err) {
+    console.warn(`  ${(err as Error).message}`);
+    console.warn("  zps: VPH is down, so sections keep the parking areas they were published with");
+    const published = JSON.parse(
+      await readFile(path.join(OUT_DIR, "zps.json"), "utf8"),
+    ) as PublishedZones;
+    return (code, _geometry, onFallback) => areasFromPublished(code, published, onFallback);
+  }
 }
 
 async function main() {
@@ -238,14 +277,14 @@ async function main() {
   await mkdir(OUT_DIR, { recursive: true });
 
   console.log("Fetching + cleaning source datasets...");
-  const [tsk, parkingAreas, zpsSource, letni, streets] = await Promise.all([
-    withRetries(() => fetchTskParking(golemioKey)),
-    withRetries(fetchParkingAreas),
-    withRetries(() => fetchGeoJSON(SOURCES.zps)),
-    fetchAndBuild(SOURCES.letni, buildLetni),
-    fetchAndBuild(SOURCES.streets, buildStreets),
+  const [tsk, areasOf, zpsSource, letni, streets] = await Promise.all([
+    withRetries("Golemio", () => fetchTskParking(golemioKey)),
+    sectionAreas(),
+    withRetries("zps", () => fetchGeoJSON(SOURCES.zps)),
+    fetchAndBuild("letni", SOURCES.letni, buildLetni),
+    fetchAndBuild("streets", SOURCES.streets, buildStreets),
   ]);
-  const zps = buildZps(zpsSource, tsk, parkingAreas);
+  const zps = buildZps(zpsSource, tsk, areasOf);
 
   console.log("Writing output...");
   const written = await Promise.all([

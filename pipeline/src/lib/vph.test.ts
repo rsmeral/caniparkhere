@@ -1,6 +1,14 @@
 import type { MultiPolygon } from "geojson";
 import { describe, expect, it } from "vitest";
-import { areasOfSection, compareAreas, isInside, parseAreas, type VphArea } from "./vph";
+import {
+  areasFromPublished,
+  areasOfSection,
+  compareAreas,
+  isInside,
+  parseAreas,
+  type PublishedZones,
+  type VphArea,
+} from "./vph";
 
 /** A square from (x, y) to (x + size, y + size), as VPH lists its points. */
 const square = (x: number, y: number, size: number) =>
@@ -108,5 +116,38 @@ describe("areasOfSection", () => {
 describe("compareAreas", () => {
   it("orders by district number, not as text", () => {
     expect(["10", "9", "18.2", "18.10"].sort(compareAreas)).toEqual(["9", "10", "18.2", "18.10"]);
+  });
+});
+
+describe("areasFromPublished", () => {
+  const published: PublishedZones = {
+    areaSets: [["5", "5.1"], ["6"]],
+    features: [
+      { properties: { code: "P5-0001", areasId: 0 } },
+      { properties: { code: "P6-0001", areasId: 1 } },
+      { properties: { code: "P6-0002", areasId: null } },
+      { properties: { code: "BUS-0001" } },
+    ],
+  };
+
+  it("gives a section the areas it was published with", () => {
+    expect(areasFromPublished("P5-0001", published)).toEqual(["5", "5.1"]);
+    expect(areasFromPublished("P6-0001", published)).toEqual(["6"]);
+  });
+
+  it("falls back to the district in the code for a section published without areas", () => {
+    const fallbacks: string[] = [];
+    expect(areasFromPublished("P6-0002", published, (c) => fallbacks.push(c))).toEqual(["6"]);
+    expect(fallbacks).toEqual(["P6-0002"]);
+  });
+
+  it("falls back to the district in the code for a section that's new", () => {
+    const fallbacks: string[] = [];
+    expect(areasFromPublished("P7-0001", published, (c) => fallbacks.push(c))).toEqual(["7"]);
+    expect(fallbacks).toEqual(["P7-0001"]);
+  });
+
+  it("gives a section with no district in its code no areas", () => {
+    expect(areasFromPublished("BUS-0001", published)).toEqual([]);
   });
 });
