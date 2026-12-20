@@ -26,12 +26,12 @@ import { parseLetniDates } from "./lib/letniDates";
 import { SOURCES } from "./sources";
 import { parseTariffText, type TariffRule } from "./lib/tariff";
 import {
-  areasFromPublished,
+  type AreasByCode,
   areasOfSection,
-  fetchParkingAreas,
-  type ParkingArea,
+  fetchSectionAreas,
+  publishedAreas,
   type PublishedZones,
-} from "./lib/vph";
+} from "./lib/permitAreas";
 
 const OUT_DIR = path.resolve(import.meta.dirname, "../../web/public/data");
 // Local runs read the Golemio key from the repo's .env; CI sets it in the environment.
@@ -60,8 +60,9 @@ interface ZpsFeatureProps {
 // Parking permits only cover blue and purple zones.
 const PERMIT_CATEGORIES = new Set(["RES", "MIX"]);
 
-// More blue and purple sections than this without an area means VPH's areas or the zones'
-// codes have changed shape, so the build stops rather than publish permits that don't work.
+// More blue and purple sections than this without an area means the permit areas or the
+// zones' codes have changed shape, so the build stops rather than publish permits that don't
+// work.
 const MAX_SECTIONS_WITHOUT_AREA = 10;
 
 /**
@@ -75,23 +76,13 @@ interface ZoneTariff {
 }
 
 /**
- * The parking areas a section belongs to, given its code and shape. `onFallback` hears about
- * each section placed only by the district in its code.
- */
-type AreasOf = (
-  code: string,
-  geometry: MultiPolygon,
-  onFallback: (code: string) => void,
-) => string[];
-
-/**
  * Builds the zones, taking each section's tariff from TSK's data in Golemio and falling
  * back to the LKOD tariftext for a section Golemio doesn't have.
  */
 function buildZps(
   fc: FeatureCollection,
   tsk: { parkings: GolemioParking[]; tariffs: GolemioTariff[] },
-  areasOf: AreasOf,
+  areaSources: AreasByCode[],
 ) {
   const maxStayByCode = maxStayMinutesByCode(tsk.parkings, tsk.tariffs);
   const golemioTariffByCode = tariffIdByCode(tsk.parkings);
@@ -125,14 +116,20 @@ function buildZps(
   const { table, indexes } = buildDictionary(zoneTariffs);
   const tariffs = table.map((t, id) => ({ id, ...t }));
 
-  const fallbacks: string[] = [];
+  const kept: string[] = [];
+  const byDistrict: string[] = [];
   const sectionAreas = fc.features.map((f) => {
     const { code, category } = f.properties as any;
     if (!PERMIT_CATEGORIES.has(category)) return null;
-    return areasOf(code, f.geometry as MultiPolygon, (c) => fallbacks.push(c));
+    return areasOfSection(code, areaSources, (c, source) =>
+      (source === "district" ? byDistrict : kept).push(c),
+    );
   });
-  if (fallbacks.length > 0) {
-    console.warn(`  zps: placed by the district in their code: ${fallbacks.join(", ")}`);
+  if (kept.length > 0) {
+    console.warn(`  zps: ${kept.length} sections keep the parking areas they were published with`);
+  }
+  if (byDistrict.length > 0) {
+    console.warn(`  zps: placed by the district in their code: ${byDistrict.join(", ")}`);
   }
   const withoutArea = fc.features.filter((_, i) => sectionAreas[i]?.length === 0);
   if (withoutArea.length > MAX_SECTIONS_WITHOUT_AREA) {
@@ -252,20 +249,18 @@ function fetchAndBuild<T>(
 }
 
 /**
- * How to find each section's parking areas: from VPH's area shapes, or while VPH is down,
- * from the zones published last time.
+ * Where each section's parking areas come from, in order: the payment app's API, then the
+ * zones published last time, for a section the API doesn't have or while it's down.
  */
-async function sectionAreas(): Promise<AreasOf> {
+async function areaSources(): Promise<AreasByCode[]> {
+  const published = publishedAreas(
+    JSON.parse(await readFile(path.join(OUT_DIR, "zps.json"), "utf8")) as PublishedZones,
+  );
   try {
-    const areas: ParkingArea[] = await withRetries("VPH areas", fetchParkingAreas);
-    return (code, geometry, onFallback) => areasOfSection(code, geometry, areas, onFallback);
+    return [await withRetries("Permit areas", fetchSectionAreas), published];
   } catch (err) {
     console.warn(`  ${(err as Error).message}`);
-    console.warn("  zps: VPH is down, so sections keep the parking areas they were published with");
-    const published = JSON.parse(
-      await readFile(path.join(OUT_DIR, "zps.json"), "utf8"),
-    ) as PublishedZones;
-    return (code, _geometry, onFallback) => areasFromPublished(code, published, onFallback);
+    return [published];
   }
 }
 
@@ -277,14 +272,14 @@ async function main() {
   await mkdir(OUT_DIR, { recursive: true });
 
   console.log("Fetching + cleaning source datasets...");
-  const [tsk, areasOf, zpsSource, letni, streets] = await Promise.all([
+  const [tsk, areas, zpsSource, letni, streets] = await Promise.all([
     withRetries("Golemio", () => fetchTskParking(golemioKey)),
-    sectionAreas(),
+    areaSources(),
     withRetries("zps", () => fetchGeoJSON(SOURCES.zps)),
     fetchAndBuild("letni", SOURCES.letni, buildLetni),
     fetchAndBuild("streets", SOURCES.streets, buildStreets),
   ]);
-  const zps = buildZps(zpsSource, tsk, areasOf);
+  const zps = buildZps(zpsSource, tsk, areas);
 
   console.log("Writing output...");
   const written = await Promise.all([
