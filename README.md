@@ -65,6 +65,9 @@ From Prague's open data catalog, [LKOD](https://lkod.cz/):
 - [Letní údržba komunikací TSK](https://lkod.cz/catalog/praha/datasets/https%3A%2F%2Fapi.lkod.cz%2Flod%2F03bdf7d6-a255-4e22-83f9-4b17b6822602%2Fcatalog%2Fc6363a9e-9e46-4bec-ae26-b6149c1e8dd8)
   – summer street cleaning (blokové čištění), with the cleaning dates for each street
 
+The build reads both straight from the layers on IPR's map server
+(`mp.iprpraha.cz/arcgis/rest/services/Hosted/…/FeatureServer/0`), page by page.
+
 From ČÚZK, the Czech land survey office:
 
 - [RÚIAN – Ulice](https://ags.cuzk.gov.cz/arcgis/rest/services/RUIAN/MapServer/4) – street
@@ -123,7 +126,8 @@ GOLEMIO_API_KEY=...
 
 What `npm run build` does:
 
-1. Downloads each source: the LKOD and RÚIAN layers as GeoJSON, TSK's zones and tariffs
+1. Downloads each source: the LKOD and RÚIAN layers as GeoJSON (LKOD shapes come as
+   multipolygons, single polygons included), TSK's zones and tariffs
    from Golemio, and the parking areas from the payment app.
 2. Rounds and simplifies the shapes, and keeps only the fields the app uses.
 3. Stores repeated values (tariffs, cleaning dates, street names) once, in a shared table,

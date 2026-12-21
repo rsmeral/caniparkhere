@@ -11,6 +11,7 @@ import {
   padBbox,
   roundGeometry,
   simplifyGeometry,
+  toMultiPolygon,
   type Bbox,
 } from "./lib/geo";
 import {
@@ -23,7 +24,8 @@ import {
   tariffRules,
 } from "./lib/golemio";
 import { parseLetniDates } from "./lib/letniDates";
-import { SOURCES } from "./sources";
+import { fetchLayer } from "./lib/arcgis";
+import { LAYERS, STREETS_URL } from "./sources";
 import { parseTariffText, type TariffRule } from "./lib/tariff";
 import {
   type AreasByCode,
@@ -144,7 +146,7 @@ function buildZps(
     const category = (f.properties as any).category as string;
     return {
       type: "Feature",
-      geometry: cleanGeometry(f.geometry, 0.00002) as MultiPolygon,
+      geometry: cleanGeometry(toMultiPolygon(f.geometry), 0.00002) as MultiPolygon,
       properties: {
         code,
         category,
@@ -177,7 +179,7 @@ function buildLetni(fc: FeatureCollection) {
 
   const features: Feature<MultiPolygon, LetniFeatureProps>[] = fc.features.map((f, i) => ({
     type: "Feature",
-    geometry: cleanGeometry(f.geometry, 0.00003) as MultiPolygon,
+    geometry: cleanGeometry(toMultiPolygon(f.geometry), 0.00003) as MultiPolygon,
     properties: {
       name: nameIndexes[i] === null ? null : nameTable[nameIndexes[i]!],
       datesId: datesIndexes[i],
@@ -242,10 +244,10 @@ async function withRetries<T>(source: string, task: () => Promise<T>, attempts =
 
 function fetchAndBuild<T>(
   source: string,
-  url: string,
+  fetchSource: () => Promise<FeatureCollection>,
   build: (fc: FeatureCollection) => T,
 ): Promise<T> {
-  return withRetries(source, async () => build(await fetchGeoJSON(url)));
+  return withRetries(source, async () => build(await fetchSource()));
 }
 
 /**
@@ -275,9 +277,13 @@ async function main() {
   const [tsk, areas, zpsSource, letni, streets] = await Promise.all([
     withRetries("Golemio", () => fetchTskParking(golemioKey)),
     areaSources(),
-    withRetries("zps", () => fetchGeoJSON(SOURCES.zps)),
-    fetchAndBuild("letni", SOURCES.letni, buildLetni),
-    fetchAndBuild("streets", SOURCES.streets, buildStreets),
+    withRetries("zps", () => fetchLayer(LAYERS.zps.url, [...LAYERS.zps.fields])),
+    fetchAndBuild(
+      "letni",
+      () => fetchLayer(LAYERS.letni.url, [...LAYERS.letni.fields]),
+      buildLetni,
+    ),
+    fetchAndBuild("streets", () => fetchGeoJSON(STREETS_URL), buildStreets),
   ]);
   const zps = buildZps(zpsSource, tsk, areas);
 
