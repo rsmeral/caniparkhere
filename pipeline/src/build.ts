@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Feature, FeatureCollection, Geometry, MultiLineString, MultiPolygon } from "geojson";
@@ -13,6 +14,8 @@ import {
   toMultiPolygon,
   type Bbox,
 } from "./lib/geo";
+import { fetchTskParking } from "./lib/golemio";
+import { compareWithGolemio, describeComparison } from "./lib/golemioReport";
 import { parseLetniDates } from "./lib/letniDates";
 import { fetchLayer } from "./lib/arcgis";
 import { LAYERS, STREETS_URL } from "./sources";
@@ -32,6 +35,8 @@ import {
 } from "./lib/permitAreas";
 
 const OUT_DIR = path.resolve(import.meta.dirname, "../../web/public/data");
+// Local runs read the Golemio key from the repo's .env; CI sets it in the environment.
+const ENV_FILE = path.resolve(import.meta.dirname, "../../.env");
 
 async function fetchGeoJSON(url: string): Promise<FeatureCollection> {
   const res = await fetch(url);
@@ -262,12 +267,32 @@ async function paymentSections(): Promise<PaymentSection[]> {
   return sections;
 }
 
+/**
+ * Golemio's TSK tariffs, for comparing with the payment app's, or null when there's no key
+ * or Golemio can't be reached: the data doesn't depend on them.
+ */
+async function golemioTariffs(): Promise<Awaited<ReturnType<typeof fetchTskParking>> | null> {
+  if (existsSync(ENV_FILE)) process.loadEnvFile(ENV_FILE);
+  const key = process.env.GOLEMIO_API_KEY;
+  if (!key) {
+    console.warn("  Golemio: GOLEMIO_API_KEY is not set, so there's no comparison");
+    return null;
+  }
+  try {
+    return await withRetries("Golemio", () => fetchTskParking(key));
+  } catch (err) {
+    console.warn(`  ${(err as Error).message}`);
+    return null;
+  }
+}
+
 async function main() {
   await mkdir(OUT_DIR, { recursive: true });
 
   console.log("Fetching + cleaning source datasets...");
-  const [sections, zpsSource, letni, streets] = await Promise.all([
+  const [sections, golemio, zpsSource, letni, streets] = await Promise.all([
     withRetries("Payment app", paymentSections),
+    golemioTariffs(),
     withRetries("zps", () => fetchLayer(LAYERS.zps.url, [...LAYERS.zps.fields])),
     fetchAndBuild(
       "letni",
@@ -277,6 +302,11 @@ async function main() {
     fetchAndBuild("streets", () => fetchGeoJSON(STREETS_URL), buildStreets),
   ]);
   const zps = buildZps(zpsSource, sections, await areaSources(sections));
+  if (golemio) {
+    for (const line of describeComparison(compareWithGolemio(sections, golemio))) {
+      console.log(`  ${line}`);
+    }
+  }
 
   console.log("Writing output...");
   const written = await Promise.all([

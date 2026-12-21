@@ -88,6 +88,13 @@ From the API behind the city's parking payment app,
   paid hours, caps, and the longest ticket), and the districts and sub-areas whose parking
   permits cover it.
 
+From [Golemio](https://api.golemio.cz/docs/public-openapi/), Prague's data platform, for
+comparison only:
+
+- Parking tariffs from TSK (`/v3/parking` and `/v3/parking-tariffs`, source `tsk_v2`). The
+  build compares them with the payment app's and logs the sections that differ; the data
+  doesn't use them.
+
 ## How it works
 
 1. Once a day, a script downloads the data, keeps only what the app needs, makes it
@@ -113,11 +120,20 @@ npm install
 npm run build   # downloads the sources and writes web/public/data/*.json
 ```
 
+For the comparison with Golemio, the build needs a Golemio API key in `GOLEMIO_API_KEY`,
+which it takes from the environment or from a `.env` file at the repo root (git ignores
+it). Without the key, or when Golemio can't be reached, it builds the data and skips the
+comparison:
+
+```
+GOLEMIO_API_KEY=...
+```
+
 What `npm run build` does:
 
 1. Downloads each source: the LKOD and RÚIAN layers as GeoJSON (LKOD shapes come as
-   multipolygons, single polygons included), and the payment app's sections with their
-   tariffs and parking areas.
+   multipolygons, single polygons included), the payment app's sections with their
+   tariffs and parking areas, and Golemio's tariffs.
 2. Rounds and simplifies the shapes, and keeps only the fields the app uses.
 3. Stores repeated values (tariffs, cleaning dates, street names) once, in a shared table,
    and points to them from each shape.
@@ -153,7 +169,8 @@ The datasets:
     field.
     That field is cut off at a fixed length, so a few long tariffs lose their daily cap;
     the build logs a warning for each one and keeps the rest of the tariff.
-  - The build logs how many zones got their tariff from each place.
+  - The build logs how many zones got their tariff from each place, and how many of the
+    payment app's tariffs Golemio has the same, with the codes of those it doesn't.
   - Resident zones also get `maxStayMinutes`, the longest a visitor may stay: the payment
     app's longest ticket. It's `null` for a section the payment app doesn't have, and the
     build logs how many those are.
@@ -175,7 +192,8 @@ The datasets:
 
 ### Daily refresh
 
-`.forgejo/workflows/refresh-data.yaml` runs the pipeline every night on the Forgejo runner:
+`.forgejo/workflows/refresh-data.yaml` runs the pipeline every night on the Forgejo runner,
+with the Golemio key from the repo's `GOLEMIO_API_KEY` secret:
 
 1. Runs `npm run build`.
 2. Compares the new `manifest.json` version with the old one.
