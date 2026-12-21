@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Feature, FeatureCollection, Geometry, MultiLineString, MultiPolygon } from "geojson";
@@ -14,30 +13,25 @@ import {
   toMultiPolygon,
   type Bbox,
 } from "./lib/geo";
-import {
-  fetchTskParking,
-  type GolemioParking,
-  holidayCap,
-  type GolemioTariff,
-  maxStayMinutesByCode,
-  tariffIdByCode,
-  tariffRules,
-} from "./lib/golemio";
 import { parseLetniDates } from "./lib/letniDates";
 import { fetchLayer } from "./lib/arcgis";
 import { LAYERS, STREETS_URL } from "./sources";
 import { parseTariffText, type TariffRule } from "./lib/tariff";
 import {
+  checkTariff,
+  fetchPaymentSections,
+  type PaymentSection,
+  tariffRules,
+} from "./lib/paymentApp";
+import {
   type AreasByCode,
   areasOfSection,
-  fetchSectionAreas,
+  parseSectionAreas,
   publishedAreas,
   type PublishedZones,
 } from "./lib/permitAreas";
 
 const OUT_DIR = path.resolve(import.meta.dirname, "../../web/public/data");
-// Local runs read the Golemio key from the repo's .env; CI sets it in the environment.
-const ENV_FILE = path.resolve(import.meta.dirname, "../../.env");
 
 async function fetchGeoJSON(url: string): Promise<FeatureCollection> {
   const res = await fetch(url);
@@ -53,7 +47,8 @@ interface ZpsFeatureProps {
   code: string;
   category: string;
   tariffId: number | null;
-  /** Resident zones only: the longest a visitor may stay, in minutes, when Golemio has it. */
+  /** Resident zones only: the longest a visitor may stay, in minutes, when the payment app
+   * has the zone. */
   maxStayMinutes?: number | null;
   /** Blue and purple zones only: the parking areas whose permits cover it, in `areaSets`. */
   areasId?: number | null;
@@ -68,7 +63,7 @@ const PERMIT_CATEGORIES = new Set(["RES", "MIX"]);
 const MAX_SECTIONS_WITHOUT_AREA = 10;
 
 /**
- * A zone section's tariff: where it came from (a Golemio tariff id, or the LKOD
+ * A zone section's tariff: where it came from (a payment-app tariff id, or the LKOD
  * tariftext it was parsed from) and its rules.
  */
 interface ZoneTariff {
@@ -78,29 +73,23 @@ interface ZoneTariff {
 }
 
 /**
- * Builds the zones, taking each section's tariff from TSK's data in Golemio and falling
- * back to the LKOD tariftext for a section Golemio doesn't have.
+ * Builds the zones, taking each section's tariff from the payment app and falling back to
+ * the LKOD tariftext for a section the payment app doesn't have.
  */
-function buildZps(
-  fc: FeatureCollection,
-  tsk: { parkings: GolemioParking[]; tariffs: GolemioTariff[] },
-  areaSources: AreasByCode[],
-) {
-  const maxStayByCode = maxStayMinutesByCode(tsk.parkings, tsk.tariffs);
-  const golemioTariffByCode = tariffIdByCode(tsk.parkings);
-  const golemioTariffs = new Map(tsk.tariffs.map((t) => [t.id, t]));
-  const counts = { golemio: 0, tariftext: 0, none: 0 };
+function buildZps(fc: FeatureCollection, sections: PaymentSection[], areaSources: AreasByCode[]) {
+  const sectionByCode = new Map(sections.map((s) => [s.sectionCode, s]));
+  const counts = { paymentApp: 0, tariftext: 0, none: 0 };
 
   // A section with no tariff at all must dictionary-encode to a null tariffId, not a
   // table entry with no rules.
   const zoneTariffs = fc.features.map((f): ZoneTariff | null => {
-    const golemio = golemioTariffs.get(golemioTariffByCode.get((f.properties as any).code) ?? "");
-    if (golemio) {
-      counts.golemio++;
+    const tariff = sectionByCode.get((f.properties as any).code)?.tariffInfo;
+    if (tariff) {
+      counts.paymentApp++;
       return {
-        source: `golemio:${golemio.id}`,
-        rules: tariffRules(golemio),
-        holidayCapCzk: holidayCap(golemio),
+        source: `payment:${tariff.tariffID}`,
+        rules: tariffRules(tariff),
+        holidayCapCzk: tariff.maxPriceHoliday === null ? null : Number(tariff.maxPriceHoliday),
       };
     }
     const text = (f.properties as any).tariftext as string;
@@ -113,7 +102,7 @@ function buildZps(
     return null;
   });
   console.log(
-    `  zps: tariffs from Golemio ${counts.golemio}, from tariftext ${counts.tariftext}, none ${counts.none}`,
+    `  zps: tariffs from the payment app ${counts.paymentApp}, from tariftext ${counts.tariftext}, none ${counts.none}`,
   );
   const { table, indexes } = buildDictionary(zoneTariffs);
   const tariffs = table.map((t, id) => ({ id, ...t }));
@@ -151,7 +140,7 @@ function buildZps(
         code,
         category,
         tariffId: indexes[i],
-        ...(category === "RES" ? { maxStayMinutes: maxStayByCode.get(code) ?? null } : {}),
+        ...(category === "RES" ? { maxStayMinutes: maxStayOf(sectionByCode.get(code)) } : {}),
         ...(PERMIT_CATEGORIES.has(category) ? { areasId: areasIds[i] } : {}),
       },
     };
@@ -159,10 +148,15 @@ function buildZps(
 
   const unmatched = features.filter((f) => f.properties.maxStayMinutes === null).length;
   if (unmatched > 0) {
-    console.warn(`  zps: ${unmatched} resident zone sections have no max stay in Golemio`);
+    console.warn(`  zps: ${unmatched} resident zone sections have no max stay in the payment app`);
   }
 
   return { tariffs, areaSets, features };
+}
+
+/** The longest one ticket may be for, in minutes, as the most a visitor may stay. */
+function maxStayOf(section: PaymentSection | undefined): number | null {
+  return section ? section.tariffInfo.maxHour * 60 : null;
 }
 
 interface LetniFeatureProps {
@@ -251,32 +245,29 @@ function fetchAndBuild<T>(
 }
 
 /**
- * Where each section's parking areas come from, in order: the payment app's API, then the
- * zones published last time, for a section the API doesn't have or while it's down.
+ * Where each section's parking areas come from, in order: the payment app, then the zones
+ * published last time, for a section the payment app doesn't have.
  */
-async function areaSources(): Promise<AreasByCode[]> {
+async function areaSources(sections: PaymentSection[]): Promise<AreasByCode[]> {
   const published = publishedAreas(
     JSON.parse(await readFile(path.join(OUT_DIR, "zps.json"), "utf8")) as PublishedZones,
   );
-  try {
-    return [await withRetries("Permit areas", fetchSectionAreas), published];
-  } catch (err) {
-    console.warn(`  ${(err as Error).message}`);
-    return [published];
-  }
+  return [parseSectionAreas(sections), published];
+}
+
+/** Every section from the payment app, each tariff checked before it's converted. */
+async function paymentSections(): Promise<PaymentSection[]> {
+  const sections = await fetchPaymentSections();
+  for (const s of sections) checkTariff(s.sectionCode, s.tariffInfo);
+  return sections;
 }
 
 async function main() {
-  if (existsSync(ENV_FILE)) process.loadEnvFile(ENV_FILE);
-  const golemioKey = process.env.GOLEMIO_API_KEY;
-  if (!golemioKey) throw new Error("GOLEMIO_API_KEY is not set (see README, Data pipeline)");
-
   await mkdir(OUT_DIR, { recursive: true });
 
   console.log("Fetching + cleaning source datasets...");
-  const [tsk, areas, zpsSource, letni, streets] = await Promise.all([
-    withRetries("Golemio", () => fetchTskParking(golemioKey)),
-    areaSources(),
+  const [sections, zpsSource, letni, streets] = await Promise.all([
+    withRetries("Payment app", paymentSections),
     withRetries("zps", () => fetchLayer(LAYERS.zps.url, [...LAYERS.zps.fields])),
     fetchAndBuild(
       "letni",
@@ -285,7 +276,7 @@ async function main() {
     ),
     fetchAndBuild("streets", () => fetchGeoJSON(STREETS_URL), buildStreets),
   ]);
-  const zps = buildZps(zpsSource, tsk, areas);
+  const zps = buildZps(zpsSource, sections, await areaSources(sections));
 
   console.log("Writing output...");
   const written = await Promise.all([

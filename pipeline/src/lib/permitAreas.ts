@@ -5,10 +5,6 @@
  * them and covers its blue and purple sections. A section on the border between areas
  * counts for each of them.
  */
-const SECTIONS_URL = "https://platba.parkujvpraze.cz/api/v1/StreetParking/sections/geoJson";
-
-// The API's ids for blue and purple sections, the ones permits cover.
-const PERMIT_SECTION_CATEGORIES = [1, 2];
 
 // The whole city, for the city-wide permit for zero-emission cars, which the app doesn't offer.
 const CITY_WIDE = "P0";
@@ -105,17 +101,4 @@ export function areasOfSection(
   if (!district) return [];
   onFallback(code, "district");
   return [district];
-}
-
-/** Every blue and purple section's areas, one request per category. */
-export async function fetchSectionAreas(): Promise<AreasByCode> {
-  const pages = await Promise.all(
-    PERMIT_SECTION_CATEGORIES.map(async (category) => {
-      const url = `${SECTIONS_URL}?sectionCategoryID=${category}`;
-      const res = await fetch(url, { headers: { Accept: "application/json" } });
-      if (!res.ok) throw new Error(`Permit areas fetch failed (${res.status}): ${url}`);
-      return parseSectionAreas(await res.json());
-    }),
-  );
-  return new Map(pages.flatMap((page) => [...page]));
 }

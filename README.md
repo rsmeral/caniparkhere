@@ -73,11 +73,6 @@ From ČÚZK, the Czech land survey office:
 - [RÚIAN – Ulice](https://ags.cuzk.gov.cz/arcgis/rest/services/RUIAN/MapServer/4) – street
   centre lines and names from RÚIAN, the national address register
 
-From [Golemio](https://api.golemio.cz/docs/public-openapi/), Prague's data platform:
-
-- Parking tariffs from TSK (`/v3/parking` and `/v3/parking-tariffs`, source `tsk_v2`) –
-  each zone's prices, paid hours, caps, and how long a visitor may stay
-
 For the map, from [OpenFreeMap](https://openfreemap.org), loaded by the phone only once
 the user agrees:
 
@@ -88,8 +83,9 @@ the user agrees:
 From the API behind the city's parking payment app,
 [platba.parkujvpraze.cz](https://platba.parkujvpraze.cz):
 
-- Parking areas (`/api/v1/StreetParking/sections/geoJson?sectionCategoryID=…`, for blue
-  and purple sections) – for each zone section, the districts and sub-areas whose parking
+- Zone sections (`/api/v1/StreetParking/sections/1?sectionCategoryID=…`, for blue, purple
+  and orange sections) – for each zone section, the tariff the app charges (its prices,
+  paid hours, caps, and the longest ticket), and the districts and sub-areas whose parking
   permits cover it.
 
 ## How it works
@@ -117,18 +113,11 @@ npm install
 npm run build   # downloads the sources and writes web/public/data/*.json
 ```
 
-Golemio needs an API key. The build reads it from `GOLEMIO_API_KEY`, which it takes from
-the environment or from a `.env` file at the repo root (git ignores it):
-
-```
-GOLEMIO_API_KEY=...
-```
-
 What `npm run build` does:
 
 1. Downloads each source: the LKOD and RÚIAN layers as GeoJSON (LKOD shapes come as
-   multipolygons, single polygons included), TSK's zones and tariffs
-   from Golemio, and the parking areas from the payment app.
+   multipolygons, single polygons included), and the payment app's sections with their
+   tariffs and parking areas.
 2. Rounds and simplifies the shapes, and keeps only the fields the app uses.
 3. Stores repeated values (tariffs, cleaning dates, street names) once, in a shared table,
    and points to them from each shape.
@@ -143,35 +132,41 @@ deployed.
 The datasets:
 
 - **`zps`** – paid parking zones. One shape per zone from LKOD, with its category (`RES`,
-  `MIX` or `VIS`) and a tariff. The tariff comes from TSK's tariffs in Golemio, matched by
-  zone code:
-  - Each paid window becomes a rule with its days, hours and hourly price. Golemio charges
-    by the minute, so the price is the per-minute charge × 60.
-  - A Golemio "maximum" becomes the rule's daily cap only when it actually limits what a
-    stay would cost. Most maximums are just the price × the longest allowed stay.
+  `MIX` or `VIS`) and a tariff. The tariff comes from the payment app, matched by zone
+  code:
+  - Each paid window becomes a rule with its days, hours and hourly price. A window the
+    app gives as ending at "00:00:00" runs to midnight.
+  - Where a time of day has a price for the first part of a stay only, like a free first
+    hour, the rule takes the price for the rest of the stay.
+  - A maximum becomes the rule's daily cap only when it actually limits what a stay would
+    cost: a window's own maximum against that window, and the tariff's maximum against all
+    the paid time of the day, both within the longest ticket. Most maximums are just the
+    price × the longest ticket.
   - On a public holiday, a tariff works as on any other day, except that one stay may cost
-    no more than its holiday cap (`holidayCapCzk`, 20 or 40 Kč). That's Golemio's
-    holiday-only maximum. Most purple and orange zones have one; blue zones and the rest
-    have none, and their holidays are ordinary days. The app works out the holidays itself
+    no more than its holiday cap (`holidayCapCzk`, 20 or 40 Kč), the app's holiday
+    maximum. Most purple and orange zones have one; blue zones and the rest have none,
+    and their holidays are ordinary days. The app works out the holidays itself
     (`web/src/holidays.ts`): the fixed dates, plus Good Friday and Easter Monday from Easter.
   - Windows never run past midnight. "Po-Pá 08:00-05:59" means 00:00–05:59 and 08:00–23:59
     on each of Monday to Friday, so a Friday night into Saturday is free.
-  - For a zone Golemio doesn't have, the tariff is parsed from the LKOD `tariftext` field.
+  - For a zone the payment app doesn't have, the tariff is parsed from the LKOD `tariftext`
+    field.
     That field is cut off at a fixed length, so a few long tariffs lose their daily cap;
     the build logs a warning for each one and keeps the rest of the tariff.
   - The build logs how many zones got their tariff from each place.
-  - Resident zones also get `maxStayMinutes`, the longest a visitor may stay, from Golemio,
-    matched by zone code. It's `null` for a section Golemio doesn't have, and the build logs
-    how many those are.
+  - Resident zones also get `maxStayMinutes`, the longest a visitor may stay: the payment
+    app's longest ticket. It's `null` for a section the payment app doesn't have, and the
+    build logs how many those are.
   - Blue and purple zones also get the parking areas whose permits cover them (`areasId`,
     pointing into `areaSets`, e.g. `["5", "5.1", "5.3"]`), matched by zone code with the
     payment app's sections. A section on the border between areas gets each of them.
-  - A section the payment app doesn't have, or every section while it can't be reached,
-    keeps the areas it has in the published `zps.json`. A section that isn't there either
-    gets the district its code names. The build logs both.
-  - The build fails if the payment app's answer looks different from what it expects, or
-    more than a few blue and purple sections end up with no area. The nightly refresh then
-    fails without committing anything, so the app keeps the last good data.
+  - A section the payment app doesn't have keeps the areas it has in the published
+    `zps.json`. A section that isn't there either gets the district its code names. The
+    build logs both.
+  - The build fails if the payment app can't be reached, its tariffs have anything the
+    conversion doesn't know how to read, or more than a few blue and purple sections end up
+    with no area. The nightly refresh then fails without committing anything, so the app
+    keeps the last good data.
 - **`letni`** – summer street cleaning. One shape per street section, with its list of
   cleaning days. The source only covers the current year, so this needs a refresh at least
   once a year.
@@ -180,8 +175,7 @@ The datasets:
 
 ### Daily refresh
 
-`.forgejo/workflows/refresh-data.yaml` runs the pipeline every night on the Forgejo runner,
-with the Golemio key from the repo's `GOLEMIO_API_KEY` secret:
+`.forgejo/workflows/refresh-data.yaml` runs the pipeline every night on the Forgejo runner:
 
 1. Runs `npm run build`.
 2. Compares the new `manifest.json` version with the old one.
