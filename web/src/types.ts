@@ -10,7 +10,7 @@ export interface TariffRule {
 
 export interface Tariff {
   id: number;
-  /** Where the rules came from: `golemio:<tariff id>`, or the LKOD tariftext they were
+  /** Where the rules came from: `payment:<tariff id>`, or the LKOD tariftext they were
    * parsed from. For tracing an answer back to its data. */
   source: string;
   rules: TariffRule[];

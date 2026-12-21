@@ -21,8 +21,8 @@ const CAP_RE = /^\(max\. (\d+) Kč\)$/;
  *
  * A window that runs past midnight, like "Po-Pá 08:00-05:59", means both of its parts on
  * each of its days: Monday to Friday 00:00-05:59 and 08:00-23:59. That's how Praha 6
- * words its hours ("Po – Pá 00:00 – 06:00, 08:00 – 24:00", weekends free) and how TSK's
- * own tariffs in Golemio encode them, so a Friday night into Saturday is free.
+ * words its hours ("Po – Pá 00:00 – 06:00, 08:00 – 24:00", weekends free) and how the
+ * payment app's tariffs list them, so a Friday night into Saturday is free.
  * @example parseTariffText("Po-Pá 08:00-17:59 20Kč/hod (max. 90 Kč)")
  *   -> [{ days: [0,1,2,3,4], start: "08:00", end: "17:59", pricePerHour: 20, dailyCapCzk: 90 }]
  */
