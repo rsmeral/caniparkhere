@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { bboxOfGeometry, mergeBbox, padBbox, roundGeometry, simplifyGeometry } from "./geo";
+import {
+  bboxOfGeometry,
+  mergeBbox,
+  padBbox,
+  roundGeometry,
+  simplifyGeometry,
+  toMultiPolygon,
+} from "./geo";
 
 describe("roundGeometry", () => {
   it("rounds coordinates to ~1m precision (5 decimals)", () => {
@@ -150,5 +157,26 @@ describe("padBbox", () => {
   it("defaults to a 0.1 degree margin", () => {
     const bbox = { minLon: 14, minLat: 50, maxLon: 14.5, maxLat: 50.2 };
     expect(padBbox(bbox)).toEqual(padBbox(bbox, 0.1));
+  });
+});
+
+describe("toMultiPolygon", () => {
+  const ring = [
+    [14.4, 50.1],
+    [14.5, 50.1],
+    [14.5, 50.2],
+    [14.4, 50.1],
+  ];
+
+  it("wraps a polygon in a multipolygon of one", () => {
+    expect(toMultiPolygon({ type: "Polygon", coordinates: [ring] })).toEqual({
+      type: "MultiPolygon",
+      coordinates: [[ring]],
+    });
+  });
+
+  it("leaves a multipolygon as it is", () => {
+    const multi = { type: "MultiPolygon" as const, coordinates: [[ring], [ring]] };
+    expect(toMultiPolygon(multi)).toBe(multi);
   });
 });

@@ -99,3 +99,15 @@ export function simplifyGeometry<G extends Geometry>(geometry: G, tolerance: num
     return geometry;
   }
 }
+
+/**
+ * A polygon as a multipolygon of one, so every zone and cleaning shape has the same type;
+ * anything else unchanged.
+ *
+ * @example toMultiPolygon({ type: "Polygon", coordinates: [ring] })
+ *   -> { type: "MultiPolygon", coordinates: [[ring]] }
+ */
+export function toMultiPolygon(geometry: Geometry): Geometry {
+  if (geometry.type !== "Polygon") return geometry;
+  return { type: "MultiPolygon", coordinates: [geometry.coordinates] };
+}
