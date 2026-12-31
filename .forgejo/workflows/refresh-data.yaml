@@ -12,10 +12,12 @@ jobs:
     runs-on: docker
     steps:
       # Full history, so git can tell the push to GitHub is a fast-forward when GitHub's main
-      # is more than one commit behind.
+      # is more than one commit behind. Each push step brings its own token, so the pipeline and
+      # its npm packages run without one.
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - uses: actions/setup-node@v7
         with:
@@ -53,13 +55,24 @@ jobs:
           git add web/public/data
           git commit -m "Refresh zone data from Prague open data"
 
+      # git asks this helper for a login when it pushes. Each push step sets PUSH_USER and
+      # PUSH_TOKEN, which keeps the token out of the command line and git's messages.
+      - name: Set up the push login
+        if: steps.diff.outputs.changed == 'true'
+        run: |
+          git config credential.helper '!f() { echo "username=$PUSH_USER"; echo "password=$PUSH_TOKEN"; }; f'
+
       - name: Push to Forgejo
         if: steps.diff.outputs.changed == 'true'
+        # The job's own token can't push to a protected branch, so this uses a bot account.
         run: git push origin HEAD:main
+        env:
+          PUSH_USER: caniparkhere-bot
+          PUSH_TOKEN: ${{ secrets.REFRESH_PUSH_TOKEN }}
 
       - name: Push to GitHub
         if: steps.diff.outputs.changed == 'true'
-        run: |
-          git push "https://x-access-token:${GH_PUSH_TOKEN}@github.com/rsmeral/caniparkhere.git" HEAD:main
+        run: git push https://github.com/rsmeral/caniparkhere.git HEAD:main
         env:
-          GH_PUSH_TOKEN: ${{ secrets.GH_PUSH_TOKEN }}
+          PUSH_USER: x-access-token
+          PUSH_TOKEN: ${{ secrets.GH_PUSH_TOKEN }}
